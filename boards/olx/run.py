@@ -555,6 +555,8 @@ def ask_contact(me, cur=None):
     out = {}
     for key, label, guess in (("person", "Контактна особа (ім'я в оголошенні)", cur.get("person") or me.get("name")),
                               ("phone", "Телефон для оголошення", cur.get("phone") or me.get("phone") or me.get("phone_login"))):
+        if guess and key == "phone" and re.fullmatch(r"380\d{9}", str(guess).strip()):
+            guess = "+" + str(guess).strip()
         if guess:
             kind, val = bp.ask_choice(f"OLX: {label}", [(str(guess), str(guess))], allow_text=True)
         else:
@@ -616,6 +618,8 @@ def cmd_post(a):
         estate = fetch_estate_data(a.url)
         report["crm"] = {k: estate.get(k) for k in ("article", "deal_title", "address", "price", "parameters")}
         print(f"      {estate.get('article')} · {estate.get('deal_title')} · {estate.get('address')} · {estate.get('price')}")
+        for _n in estate.get("from_text") or []:          # що дозаповнено з опису (crm/text_facts.py)
+            print(f"  📝 З опису: {_n['param']} = {_n['value']} — {_n['evidence']}")
         admin = crm_admin(estate)
         report["crm_admin"] = {k: (admin or {}).get(k) for k in ("category", "type", "deal")}
         cid = choose_category(estate, admin)
@@ -810,6 +814,39 @@ def cmd_api_login(a):
     OLX веде на нашу приймальну адресу, програма сама забирає код і міняє його на токени."""
     off = OfficialClient(DATA)
     state = secrets.token_urlsafe(32)
+    started = time.time()
+    mark = os.path.join(DATA, "login_attempt.txt")      # остання спроба підключення: старіші не повинні показувати помилку
+    try:
+        with open(mark, "w", encoding="utf-8") as f:
+            f.write(state)
+    except OSError:
+        pass
+    try:
+        return _api_login(off, state, started, mark)
+    except OlxApiError:
+        # Користувач натиснув «Вхід» кілька разів: попередні спроби по тайм-ауту писали б «помилку» вже після успіху.
+        latest = ""
+        try:
+            latest = open(mark, encoding="utf-8").read().strip()
+        except OSError:
+            pass
+        fresh = False
+        try:
+            fresh = _read_token_saved_at(off) >= started
+        except Exception:  # noqa: BLE001
+            pass
+        if (latest and latest != state) or fresh:
+            bp.result(True, "OLX: ця спроба підключення застаріла — діє пізніша ✅ (нічого робити не треба)")
+            return
+        raise
+
+
+def _read_token_saved_at(off):
+    with open(off.token_path, encoding="utf-8") as f:
+        return int((json.load(f) or {}).get("saved_at") or 0)
+
+
+def _api_login(off, state, started, mark):
     url = off.authorize_url(state)
     # Питання з кнопками, а не info: рядки info у чаті з'являються лише при наступному оновленні, а ми далі чекаємо.
     kind, val = bp.ask_choice(
@@ -821,7 +858,7 @@ def cmd_api_login(a):
         [("ok", "✅ Я натиснув(ла) «Дозволити»"), ("no", "✖️ Скасувати")])
     if kind != "opt" or val != "ok":
         raise OlxApiError("підключення скасовано")
-    code = off.wait_code(state, timeout=150)
+    code = off.wait_code(state, timeout=420)
     print("Дозвіл отримано, оформлюю доступ…")
     off.exchange_code(code)
     who = "?"
