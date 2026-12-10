@@ -465,6 +465,13 @@ def cmd_check(args, cfg):
 
 def build_listing(client, estate, cfg, street=None, house=None, asker=None):
     op, rt = detect_deal(estate.get("deal_title", ""))
+    if not rt and asker is not None and getattr(asker, "enabled", False):
+        # тип у CRM не впізнали — питаємо, а не падаємо (далі для комерції бот уточнить підтип)
+        k, v = asker.choose([(2, "Квартира"), (3, "Кімната"), (5, "Будинок"), (21, "Комерційна нерухомість"),
+                             (25, "Земельна ділянка"), (34, "Гараж / паркомісце")],
+                            f"dom.ria: не впізнав тип об'єкта з «{estate.get('deal_title')}». Що це?")
+        if k == "opt":
+            rt = v
     if not rt:
         raise DomRiaError(f"Не зміг визначити тип об'єкта з «{estate.get('deal_title')}»")
     kind = None
@@ -572,6 +579,8 @@ def _cmd_post(args, cfg, report):
     src = args.source
     if src.startswith("http"):
         estate = fetch_estate_data(src)
+        for _n in estate.get("from_text") or []:          # що дозаповнено з опису (crm/text_facts.py)
+            print(f"  📝 З опису: {_n['param']} = {_n['value']} — {_n['evidence']}")
     else:
         estate = extract_estate_data(open(src, encoding="utf-8").read())
         estate["source_url"] = src
